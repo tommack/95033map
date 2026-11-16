@@ -94,6 +94,7 @@ function prepare(m) {
   }
   standIns(nodes, edges);
   uRoads(nodes, edges);
+  lodZooms(nodes, edges, m.zoom?.deadEnds);
   const { lat0, lon0, kx, ky } = m.proj;
   const P = (lat, lon) => [(lon - lon0) * kx, -(lat - lat0) * ky];
   // Schematic and real positions, for the geography <-> schematic slider (see applyMorph).
@@ -114,6 +115,62 @@ function prepare(m) {
     P,
     U: ([x, y]) => [lat0 - y / ky, lon0 + x / kx],
   };
+}
+
+// Local roads (lod 1) don't all come in at once at the dead-end level: each bit of local network (the
+// lod 1 roads joined to each other, and the junctions they leave the main roads at) comes in once it
+// has room, LOD_ROOM_PX on screen between where it joins the main roads and the nearest other junction.
+// Off a road with nothing else nearby that's the dead-end level; where junctions crowd, later, but by
+// LOD_LAST of it at most. Worked out once, from the schematic: so it doesn't change as you zoom.
+const LOD_ROOM_PX = 22, LOD_LAST = 0.4;
+// Zoomed in past this (meters per pixel), side roads get their names on the map (see drawLabels).
+const SIDE_NAMES_K = 15;
+function lodZooms(nodes, edges, deadEnds) {
+  if (deadEnds == null) return;
+  const lod = edges.filter((e) => e.lod && !e.virtual), main = (n) => n.edges.some((e) => !e.lod && !e.virtual);
+  // Joined through junctions with nothing but local roads at them.
+  const up = new Map(lod.map((e) => [e, e]));
+  const find = (e) => { while (up.get(e) !== e) e = up.get(e); return e; };
+  for (const n of nodes) {
+    if (main(n)) continue;
+    const on = n.edges.filter((e) => up.has(e));
+    for (let i = 1; i < on.length; i++) up.set(find(on[i]), find(on[0]));
+  }
+  const parts = new Map();
+  for (const e of lod) { const r = find(e); if (!parts.has(r)) parts.set(r, []); parts.get(r).push(e); }
+  const junctions = nodes.filter((n) => main(n) || n.edges.some((e) => up.has(e)) && n.edges.length > 1);
+  const groups = [...parts.values()].map((part) => {
+    const joins = [...new Set(part.flatMap((e) => [e.A, e.B]).filter(main))];
+    const room = Math.min(...joins.map((j) => Math.min(...junctions.filter((o) => o !== j).map((o) => Math.hypot(o.x - j.x, o.y - j.y)))));
+    return { parts: [part], joins, k: clamp(room / LOD_ROOM_PX, deadEnds * LOD_LAST, deadEnds) };
+  });
+  // Side roads that would be bunched together (see updateBunches) when the later of them comes in, come
+  // in together: otherwise one coming in would join the others into a bunch, and their junctions would
+  // lose their circles as you zoom in. Coming in together, a bunch only splits as you zoom in, as before.
+  const near = (a, b) => a.joins.some((j) => b.joins.some((o) => Math.hypot(o.x - j.x, o.y - j.y) < BUNCH_PX * Math.min(a.k, b.k)));
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let i = 0; i < groups.length && !merged; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        if (!near(groups[i], groups[j])) continue;
+        const [a, b] = [groups[i], groups[j]];
+        groups.splice(j, 1);
+        groups[i] = { parts: [...a.parts, ...b.parts], joins: [...a.joins, ...b.joins], k: Math.min(a.k, b.k) };
+        merged = true;
+        break;
+      }
+    }
+  }
+  // Near a side road that's always drawn, one comes in only once it's far enough away not to be bunched
+  // with it, as a side road of its own.
+  const tips = (n) => (n.kind === 'open' || n.kind === 'branch') && n.edges.length === 1 && !n.edges[0].lod;
+  const always = nodes.filter(tips).map((t) => (t.edges[0].A === t ? t.edges[0].B : t.edges[0].A));
+  for (const g of groups) {
+    for (const j of g.joins) for (const o of always) if (o !== j) g.k = Math.min(g.k, Math.max(Math.hypot(o.x - j.x, o.y - j.y) / BUNCH_PX * 0.95, deadEnds * LOD_LAST));
+  }
+  for (const g of groups) for (const part of g.parts) for (const e of part) e.showK = g.k;
+  // A local junction or tip comes in with the first of its roads to.
+  for (const n of nodes) if (n.lod) n.showK = Math.max(...n.edges.map((e) => e.showK ?? (e.lod ? deadEnds : 0)), 0) || deadEnds;
 }
 
 // A neighborhood whose roads in are left off (zoomed out, or with local roads hidden) would float on
@@ -375,9 +432,56 @@ function lineWidth(e) {
 const pathD = (pts) => 'M' + pts.map((p) => fmt(p[0]) + ' ' + fmt(p[1])).join('L');
 const anchorPts = (e) => e.an.map((a) => [a.x, a.y]);
 
+// Bends with no junction circle on them (a line's own bends, and junctions left off at this zoom) are
+// drawn rounded, up to ROUND_PX on screen and never more than half of either side.
+//
+// Small steps (a bit of side road, a junction drawn a little off the line) are eased out as you zoom out:
+// a bend that would be dropped simplifying to within JOG_M is flattened onto the simplified line by how
+// small it is on screen, all the way under FLAT_PX, not at all over KEEP_PX. It changes smoothly with the
+// zoom, so a line never jumps from one shape to another.
+const ROUND_PX = 9, JOG_M = 300, FLAT_PX = 3, KEEP_PX = 6;
+function smoothD(pts, k) {
+  pts = pts.filter((p, i) => !i || p[0] !== pts[i - 1][0] || p[1] !== pts[i - 1][1]);
+  if (morph < 1) return pathD(pts);   // real roads already curve as they really do
+  if (pts.length > 2) pts = flatten(pts, k);
+  let d = `M${fmt(pts[0][0])} ${fmt(pts[0][1])}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, b, c] = [pts[i - 1], pts[i], pts[i + 1]], u = unit(b, a), v = unit(b, c);
+    const r = Math.min(ROUND_PX * k, dist(a, b) / 2, dist(b, c) / 2);
+    if (r < 1e-6 || Math.abs(u[0] * v[1] - u[1] * v[0]) < 0.02) { d += `L${fmt(b[0])} ${fmt(b[1])}`; continue; }   // straight on
+    d += `L${fmt(b[0] + u[0] * r)} ${fmt(b[1] + u[1] * r)}Q${fmt(b[0])} ${fmt(b[1])} ${fmt(b[0] + v[0] * r)} ${fmt(b[1] + v[1] * r)}`;
+  }
+  const z = pts[pts.length - 1];
+  return `${d}L${fmt(z[0])} ${fmt(z[1])}`;
+}
+function flatten(pts, k) {
+  const keep = simplify(pts, JOG_M);
+  const out = pts.slice();
+  for (let i = 0, a = 0; i < pts.length; i++) {
+    if (keep[i]) { a = i; continue; }
+    let b = i + 1;
+    while (!keep[b]) b++;
+    const { s, d } = segProject(pts[a], pts[b], pts[i]);
+    const f = clamp((KEEP_PX - d / k) / (KEEP_PX - FLAT_PX), 0, 1);
+    if (f > 0) out[i] = lerp(pts[i], lerp(pts[a], pts[b], s), f);
+  }
+  return out;
+}
+// Douglas-Peucker: which of pts to keep (both ends, and the fewest others) to stay within tol of them all.
+function simplify(pts, tol) {
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const go = (i, j) => {
+    let far = -1, fd = tol;
+    for (let m = i + 1; m < j; m++) { const d = segProject(pts[i], pts[j], pts[m]).d; if (d > fd) { fd = d; far = m; } }
+    if (far > 0) { keep[far] = 1; go(i, far); go(far, j); }
+  };
+  go(0, pts.length - 1);
+  return keep;
+}
+
 // Zoomed out past the dead-end level, roads that don't go anywhere (and their junction
 // circles) are left off; the editor marks them with lod 1.
-let coarse = false;
+let coarse = false, lodStep = -1;
 // "Hide local roads": leaves off the roads that are no use for getting anywhere (local roads and
 // what only leads to them) at any zoom, keeping back roads, which might be a way out.
 let hideLocal = false;
@@ -385,7 +489,9 @@ try { hideLocal = localStorage.getItem('hideLocal') === '1'; } catch {}
 // Neighborhoods are left off too, and the roads into them: drawn that small, their circles only cover
 // the main roads.
 const isArea = (x) => x.kind === 'area' || x.A?.kind === 'area' || x.B?.kind === 'area';
-const shownLod = (x) => !(coarse && (x.lod || isArea(x))) && !(hideLocal && x.local);
+// lodK: the zoom (meters per pixel) the local roads are shown for (see lodZooms).
+let lodK = 0;
+const shownLod = (x) => !(coarse && isArea(x)) && !(x.lod && lodK > (x.showK ?? M.zoom?.deadEnds ?? Infinity)) && !(hideLocal && x.local);
 const shownBase = (x) => shownLod(x) && !bunchHide.has(x) && (stubShow.has(x) || !stubEdges().has(x)) &&
   (x.kind !== 'branch' || !x.edges || stubShow.has(realEdges(x)[0])) &&
   (x.uStub ? uOpen.has(x) : x.uFor ? !uOpen.has(x.uFor) : true);
@@ -398,14 +504,13 @@ const shown = (x) => (x.virtual ? !coarse && x.stands.every((s) => !shownBase(s)
 // their names at its end. The other junctions lose their circles. Tapping the
 // branch zooms in until they come apart.
 let bunches = [], bunchHide = new Set(), bunchPlain = new Set(), bunchSig = '';
-// Like a stub, a bunch is drawn only once its names are placed (see drawLabels): a bracket with no
-// names says nothing. Keyed by its junction and side, which stay the same as the zoom changes.
+// Like a stub, a bunch comes in with the labels (see drawLabels), named if there's room. Keyed by its
+// junction and side, which stay the same as the zoom changes.
 let bunchShow = new Set();
 const bunchKey = (b) => `${b.j.id}:${b.dir.map((v) => Math.round(v * 4)).join()}`;
 const bunchesShown = () => bunches.filter((b) => bunchShow.has(bunchKey(b)));
-// Dead-end stubs (and branches collapsed by hand) are drawn only once their name has been placed (a short line with no name says
-// nothing), and the circle of a junction that's then just a bend is left off. The labels decide, once
-// the zoom settles: until then a stub that wasn't there stays off, so nothing flashes on and off again.
+// Dead-end stubs (and branches collapsed by hand) come in with the labels (see drawLabels), named if
+// there's room; while one is left off, the circle of a junction that's then just a bend is left off too.
 let stubShow = new Set(), stubPlain = new Set(), stubGen = 0;
 const stubEdges = () => (M.stubEdges ??= new Set(M.nodes.filter((n) => (n.kind === 'open' || n.kind === 'branch') && realEdges(n).length)
   .map((n) => realEdges(n)[0])));
@@ -413,7 +518,9 @@ const plainNow = (n) => n.plain || bunchPlain.has(n) || stubPlain.has(n) || clus
 // Junction circles that would touch at this zoom: only the most important keeps its circle, the others
 // are drawn as plain bends (they come back as you zoom in). Most important: on the biggest road, then
 // the most roads. A back road counts for least here, below local roads: it's the sketchiest.
-let clusterPlain = new Set();
+// One that had its circle last time comes first, though: as the roads at junctions come and go with the
+// zoom, which is the most important can change, and a circle would hop from one junction to the other.
+let clusterPlain = new Set(), circled = new Set();
 const junctionR = (n) => (n.edges.some(isHighway) ? 6.2 : 4.6);
 function updateClusters(k) {
   clusterPlain = new Set();
@@ -424,13 +531,15 @@ function updateClusters(k) {
   };
   const kept = M.nodes.filter((n) => (n.kind === 'closed' || n.kind === 'area') && n.edges.length && shown(n))
     .map((n) => ({ c: [n.x, n.y], r: n.kind === 'area' ? areaR(n, k) / k : 8.5 }));
-  const js = M.nodes.filter((n) => !n.kind && n.edges.length && shown(n) && !plainNow(n)).map((n) => ({ n, w: weight(n) }))
+  const js = M.nodes.filter((n) => !n.kind && n.edges.length && shown(n) && !plainNow(n)).map((n) => ({ n, w: [circled.has(n) ? 0 : 1, ...weight(n)] }))
     .sort((a, b) => a.w.reduce((d, v, i) => d || v - b.w[i], 0));
+  const now = new Set();
   for (const { n } of js) {
     const c = [n.x, n.y], r = junctionR(n);
     if (kept.some((o) => dist(c, o.c) / k < r + o.r + 4)) clusterPlain.add(n);   // outlines touching, or nearly
-    else kept.push({ c, r });
+    else { kept.push({ c, r }); now.add(n); }
   }
+  circled = now;
 }
 function updateStubPlain() {
   stubPlain = new Set();
@@ -467,14 +576,14 @@ function sideJunctions() {
   return (M.sideJ = J);
 }
 function updateBunches(k) {
-  const out = [], hide = new Set();
+  const out = [], hide = new Set(), anchors = new Set(bunches.map(bunchKey));
   const J = morph === 1 ? sideJunctions() : new Map(), live = new Map();
   for (const [j, v] of J) {
     const leaves = v.leaves.filter((l) => shownLod(l.e));
     if (leaves.length && shownLod(j) && v.carriers.every(shownLod)) live.set(j, { ...v, leaves });
   }
   const { bunches: found, plain } = bunchSideRoads(live, {
-    pos: (n) => [n.x, n.y], ptsFrom, other: otherEnd, stop: (n) => !!n.kind,
+    pos: (n) => [n.x, n.y], ptsFrom, other: otherEnd, stop: (n) => !!n.kind, anchored: (j, dir) => anchors.has(bunchKey({ j, dir })),
     next: (n, e) => n.edges.filter((x) => x !== e && shownLod(x) && !x.virtual && !x.uStub),
   }, BUNCH_PX * k);
   for (const b of found) {
@@ -549,33 +658,62 @@ function placeSvg(q, k) {
 }
 
 const PRIVATE = '#d93025';
-function drawLines() {
+// How line e is drawn: its layer, and its paths with @D@ where the shape goes (see drawLines).
+function lineLook(e) {
   const layers = [[], [], []];
-  for (const e of M.edges) {
-    if (!shown(e)) continue;
-    const d = pathD(anchorPts(e)), w = lineWidth(e);
-    const common = `d="${d}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round"`;
-    if (e.style.private && e.kind !== 'stub') {
-      // Private road (not open to the public): red dashes at its usual width.
-      layers[0].push(`<path ${common} stroke="${PRIVATE}" stroke-width="${Math.max(w, 3)}" stroke-dasharray="${Math.max(w * 2, 6)} ${Math.max(w * 1.3, 4)}" stroke-linecap="butt"/>`);
-    } else if (e.kind === 'branch') {
-      // Side roads collapsed by hand into one: drawn like a stub of the most important of them, no
-      // heavier than any of them alone (dotted if they're all local roads, dashed for a back road).
-      const dash = e.tier > BACK_ROAD ? `stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round"`
-        : e.tier === BACK_ROAD ? `stroke-dasharray="${(w * 2.2).toFixed(1)} ${(w * 1.5).toFixed(1)}" stroke-linecap="butt"` : 'stroke-linecap="butt"';
-      layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" ${dash} opacity=".8"/>`);
-    } else if (e.tier === BACK_ROAD && !e.kind) {
-      layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="${(w * 2.2).toFixed(1)} ${(w * 1.5).toFixed(1)}" stroke-linecap="butt"/>`);
-    } else if (e.tier > BACK_ROAD && (!e.kind || e.full)) {
-      layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round"/>`);
-    } else if (e.kind === 'stub') {
-      layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round" opacity=".8"/>`);
-    } else if (isHighway(e)) {
-      layers[2].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-linecap="${e.kind ? 'butt' : 'round'}"/>` +
-        `<path ${common} stroke="var(--bg)" stroke-width="1.6" stroke-linecap="butt"/>`);
-    } else {
-      layers[e.style.major ? 1 : 0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-linecap="${e.kind ? 'butt' : 'round'}"/>`);
-    }
+  const w = lineWidth(e);
+  const common = `d="@D@" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round"`;
+  if (e.style.private && e.kind !== 'stub') {
+    // Private road (not open to the public): red dashes at its usual width.
+    layers[0].push(`<path ${common} stroke="${PRIVATE}" stroke-width="${Math.max(w, 3)}" stroke-dasharray="${Math.max(w * 2, 6)} ${Math.max(w * 1.3, 4)}" stroke-linecap="butt"/>`);
+  } else if (e.kind === 'branch') {
+    // Side roads collapsed by hand into one: drawn like a stub of the most important of them, no
+    // heavier than any of them alone (dotted if they're all local roads, dashed for a back road).
+    const dash = e.tier > BACK_ROAD ? `stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round"`
+      : e.tier === BACK_ROAD ? `stroke-dasharray="${(w * 2.2).toFixed(1)} ${(w * 1.5).toFixed(1)}" stroke-linecap="butt"` : 'stroke-linecap="butt"';
+    layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" ${dash} opacity=".8"/>`);
+  } else if (e.tier === BACK_ROAD && !e.kind) {
+    layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="${(w * 2.2).toFixed(1)} ${(w * 1.5).toFixed(1)}" stroke-linecap="butt"/>`);
+  } else if (e.tier > BACK_ROAD && (!e.kind || e.full)) {
+    layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round"/>`);
+  } else if (e.kind === 'stub') {
+    layers[0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-dasharray="0 ${Math.max(w * 2, 4).toFixed(1)}" stroke-linecap="round" opacity=".8"/>`);
+  } else if (isHighway(e)) {
+    layers[2].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-linecap="${e.kind ? 'butt' : 'round'}"/>` +
+      `<path ${common} stroke="var(--bg)" stroke-width="1.6" stroke-linecap="butt"/>`);
+  } else {
+    layers[e.style.major ? 1 : 0].push(`<path ${common} stroke="${e.style.color}" stroke-width="${w}" stroke-linecap="${e.kind ? 'butt' : 'round'}"/>`);
+  }
+  const i = layers.findIndex((l) => l.length);
+  return { layer: i, svg: layers[i].join('') };
+}
+
+// Lines that meet at a junction with no circle (and look the same) are drawn as one path, so the bend
+// there can be rounded too (see smoothD).
+function drawLines(k = upp()) {
+  const look = new Map(), layers = [[], [], []];
+  for (const e of M.edges) if (shown(e)) look.set(e, lineLook(e));
+  const through = (n, e) => {
+    if (n.kind || (shown(n) && !plainNow(n))) return null;
+    const on = n.edges.filter((x) => look.has(x) && !x.virtual);
+    if (on.length !== 2 || on[0] === on[1]) return null;
+    const o = on[0] === e ? on[1] : on[0];
+    return look.get(o).svg === look.get(e).svg ? o : null;
+  };
+  const done = new Set();
+  for (const [e, { layer, svg }] of look) {
+    if (done.has(e)) continue;
+    done.add(e);
+    // On from each of e's ends as far as it goes: [line, the node it's entered by].
+    const walk = (n) => {
+      const out = [];
+      for (let cur = e, o; (o = through(n, cur)) && !done.has(o);) { done.add(o); out.push([o, n]); n = otherEnd(o, n); cur = o; }
+      return out;
+    };
+    const back = walk(e.A), fwd = walk(e.B);
+    const pts = [...back.reverse().map(([o, m]) => ptsFrom(o, otherEnd(o, m))), ptsFrom(e, e.A), ...fwd.map(([o, m]) => ptsFrom(o, m))]
+      .flatMap((p, i) => (i ? p.slice(1) : p));
+    layers[layer].push(svg.replaceAll('@D@', smoothD(pts, k)));
   }
   $('gLines').innerHTML = layers.flat().join('');
 }
@@ -617,6 +755,11 @@ function draw() {
     const c = M.zoom?.deadEnds != null && k > M.zoom.deadEnds;
     let lines = c !== coarse;
     coarse = c;
+    // A bit of local network coming in or going: redrawn as if just zoomed past the dead-end level.
+    M.lodKs ??= [...new Set([...M.edges, ...M.nodes].map((x) => x.showK).filter((v) => v != null))];
+    const step = M.lodKs.filter((v) => k > v).length;
+    if (step !== lodStep) lines = true;
+    lodStep = step; lodK = k;
     // Zoomed out this far, local roads are left off anyway (all of them are dead ends), so the button
     // would do nothing.
     $('btnLocal').disabled = c;
@@ -626,7 +769,7 @@ function draw() {
     if ((k !== drawn.k || lines) && updateURoads(k)) lines = true;
     if ((k !== drawn.k || lines) && updateBunches(k)) lines = true;
     if (k !== drawn.k || lines) { updateStubPlain(); updateClusters(k); }
-    if (lines) drawLines();
+    if (lines || k !== drawn.k) drawLines(k);   // corners are rounded in screen pixels (smoothD)
     if (k !== drawn.k || lines) {
       drawn.k = k;
       drawNodes(k);
@@ -776,7 +919,7 @@ function drawMarks(k = upp()) {
   for (const p of picks) {
     const on = sel === p || !!sel?.run?.edges.includes(p.e);
     if (p.type === 'edge') {
-      const h = `<path d="${pathD(anchorPts(p.e))}" vector-effect="non-scaling-stroke" stroke-width="${lineWidth(p.e) + 12}"/>`;
+      const h = `<path d="${smoothD(anchorPts(p.e), k)}" vector-effect="non-scaling-stroke" stroke-width="${lineWidth(p.e) + 12}"/>`;
       if (on) haloOn += h; else halo += h;
     } else {
       marks += `<circle cx="${fmt(p.n.x)}" cy="${fmt(p.n.y)}" r="${13 * k}" fill="var(--accent)" fill-opacity="${on ? 0.25 : 0.15}" stroke="var(--accent)" stroke-width="${2 * k}"/>`;
@@ -841,6 +984,7 @@ let labelK = null;
 function labelScale(k) { if (labelK) $('gLabels').style.setProperty('--ls', (k / labelK).toFixed(4)); }
 function drawLabels(k, settled = true) {
   drawn.labels = true;
+  const namedNow = new Set();
   labelsNow = new Map();
   const stick = (key) => (labelsBefore.has(key) ? LABEL_STICK * k : 0);
   // Room for box, for the label with this key (closer for one that was there).
@@ -978,18 +1122,23 @@ function drawLabels(k, settled = true) {
   // local roads shown there are a great many of those, and they'd crowd out the names that matter most.
   nameRuns(cands.filter((c) => c.major));
 
+  // Side roads' names (at bunches, branches and stubs) come in closer than the roads do: zoomed out, the
+  // roads are there to show there's more, and their names are on hover (see tipFor) until there's room.
+  const sideNames = k <= SIDE_NAMES_K;
   const named = new Set();
   for (const b of before(bunches, (b) => `b:${bunchKey(b)}`)) {
     // A long list is cut short: the rest are found by zooming in.
     const lines = b.names.length > 6 ? [...b.names.slice(0, 5), `+ ${b.names.length - 5} more`] : b.names;
     const [x, y] = bunchTip(b, k);
-    const label = lines.length ? tipLabel({ x, y, kind: 'branch', dir: b.dir }, lines, 10, 400, k, placed, stubText, null, `b:${bunchKey(b)}`) : '';
-    if (label) { out += label; named.add(bunchKey(b)); }
+    const label = lines.length && sideNames ? tipLabel({ x, y, kind: 'branch', dir: b.dir }, lines, 10, 400, k, placed, stubText, null, `b:${bunchKey(b)}`) : '';
+    if (label) out += label;
+    named.add(bunchKey(b));
   }
 
-  // Dead-end stubs: the road's name, small, past the tip; with no room for it, no stub. Before the other
-  // roads' names along their lines, which move about as you zoom, so that a stub, once there, stays as you
-  // zoom in (beside a main road, whose name is placed first, it can still come and go).
+  // Dead-end stubs: the road's name, small, past the tip, if there's room. The road is drawn either way
+  // (leaving it off would say it isn't there); with no room its name is on hover, or zoomed in. Before the
+  // other roads' names along their lines, which move about as you zoom, so that a name, once there, stays
+  // as you zoom in (beside a main road, whose name is placed first, it can still come and go).
   // A stub that's the end of a road named along its own line is named there instead (below).
   const show = new Set(), fullStubs = [];
   const drawable = (x) => shownLod(x) && !bunchHide.has(x) && (x.uStub ? uOpen.has(x) : x.uFor ? !uOpen.has(x.uFor) : true);
@@ -1010,16 +1159,18 @@ function drawLabels(k, settled = true) {
     if (!e || !drawable(e)) continue;
     if (real) { show.add(e); continue; }
     const lines = (n.label || '').split(/\s*,\s*/).filter(Boolean).map(shortName);
-    const label = lines.length ? tipLabel(n, lines, 10, 400, k, placed, stubText, acrossLine(e), stubKey(n)) : '';
-    if (label) { out += label; show.add(e); }
+    const label = lines.length && sideNames ? tipLabel(n, lines, 10, 400, k, placed, stubText, acrossLine(e), stubKey(n)) : '';
+    if (label) { out += label; namedNow.add(e); }
+    show.add(e);
   }
   for (const n of before(M.nodes.filter((n) => n.kind === 'open' && n.edges.length), stubKey)) {
     const e = n.edges[0];
     if (!drawable(e)) continue;
     if (real) { show.add(e); continue; }
     if (e.full) { fullStubs.push(n); continue; }
-    const label = isPlaceholder(e.road) ? '' : tipLabel(n, [roadText(e.road)], 10, 400, k, placed, stubText, acrossLine(e), stubKey(n));
-    if (label) { out += label; show.add(e); }
+    const label = isPlaceholder(e.road) || !sideNames ? '' : tipLabel(n, [roadText(e.road)], 10, 400, k, placed, stubText, acrossLine(e), stubKey(n));
+    if (label) { out += label; namedNow.add(e); }
+    show.add(e);
   }
 
   // Then the other roads' names along their lines.
@@ -1071,11 +1222,13 @@ function drawLabels(k, settled = true) {
     // off it (the road goes one way, the line carries on as another road), it's named at its tip,
     // since nobody would follow the road round the corner.
     const onLine = byName.has(e.road) && carriesOn(e);
-    const label = onLine || isPlaceholder(e.road) ? '' : tipLabel(n, [roadText(e.road)], 10, 400, k, placed, stubText, acrossLine(e), stubKey(n));
-    if (label) out += label;
-    if (label || onLine) show.add(e);
+    const label = onLine || isPlaceholder(e.road) || !sideNames ? '' : tipLabel(n, [roadText(e.road)], 10, 400, k, placed, stubText, acrossLine(e), stubKey(n));
+    if (label) { out += label; namedNow.add(e); }
+    show.add(e);
   }
   $('gLabels').innerHTML = out;
+  // What has its name on the map: the hover tip names the rest (tipFor).
+  namedOnMap = { roads: new Set([...byName.keys(), ...[...namedNow].map((e) => e.road)]), stubs: namedNow };
   labelK = k; labelScale(k);
   if (!morphing) $('gLabels').classList.remove('fade');
   labelsBefore = labelsNow;
@@ -1814,7 +1967,7 @@ function hitAt(p, k, tol) {
 // With a mouse: a pointing hand where a click does something, and for what isn't named on the map
 // (places zoomed out, emoji, bunched side roads…) a tooltip.
 // Phones have the card only.
-let hoverEv = null, hoverRaf = 0;
+let hoverEv = null, hoverRaf = 0, namedOnMap = { roads: new Set(), stubs: new Set() };
 function tipFor(h) {
   if (h.type === 'pin') return h.pin.report ? [`${h.pin.emoji} ${h.pin.title}`, reportWhen(h.pin)] : [`${h.pin.emoji} ${emojiName(h.pin.emoji) || 'Marked spot'}`];
   if (h.type === 'me') return ['Your location'];
@@ -1830,7 +1983,13 @@ function tipFor(h) {
     if (n.kind === 'closed') return [n.label || 'Road closed', 'Road closed'];
     if (n.kind) return [pickName({ n }), n.kind === 'branch' ? 'Side roads' : 'Edge of the map'];
   }
-  return null;   // roads and junctions: their names are on the map, the hand says they can be clicked
+  // A road whose name isn't on the map (no room for it at this zoom): its name.
+  if (h.type === 'edge' && !h.e.virtual && !namedOnMap.stubs.has(h.e) && !namedOnMap.roads.has(h.e.road)) {
+    const t = h.e.kind === 'branch' ? h.e[h.e.A.kind === 'branch' ? 'A' : 'B'] : null;
+    if (t) return [pickName({ n: t }), 'Side roads'];
+    if (!isPlaceholder(h.e.road)) return [roadText(h.e.road)];
+  }
+  return null;   // roads and junctions named on the map: the hand says they can be clicked
 }
 function hover() {
   hoverRaf = 0;

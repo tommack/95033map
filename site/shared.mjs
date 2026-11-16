@@ -265,12 +265,19 @@ export function bunchSideRoads(live, g, maxLen) {
       const leaves = own.flat();
       if (leaves.length < 2) continue;
       const idx = own.map((x, i) => (x.length ? i : -1)).filter((i) => i >= 0), mid = (at[idx[0]] + at[idx[idx.length - 1]]) / 2;
-      const mi = idx.reduce((b, i) => (Math.abs(at[i] - mid) < Math.abs(at[b] - mid) ? i : b));
+      // The junction it came off before, while it's still one of them (g.anchored): moving it as side
+      // roads split off would take one junction's circle away and give another one a circle.
+      const was = idx.find((i) => g.anchored?.(chain[i], sgn > 0 ? nrm[i] : [-nrm[i][0], -nrm[i][1]]));
+      const mi = was ?? idx.reduce((b, i) => (Math.abs(at[i] - mid) < Math.abs(at[b] - mid) ? i : b));
       bunches.push({ j: chain[mi], dir: [nrm[mi][0] * sgn, nrm[mi][1] * sgn], leaves, chain, gap });
       anchors.add(chain[mi]);
       for (const l of leaves) done.add(l.e);
     }
-    for (const n of chain) if (!anchors.has(n) && live.get(n).leaves.every((l) => done.has(l.e))) plain.add(n);
+    // Junctions whose side roads all went into a branch are just bends now, unless the road changes name there.
+    for (const n of chain) {
+      const v = live.get(n);
+      if (!anchors.has(n) && v.leaves.every((l) => done.has(l.e)) && v.carriers[0].road === v.carriers[1].road) plain.add(n);
+    }
   }
   return { bunches, plain };
 }
