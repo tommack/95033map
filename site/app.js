@@ -22,8 +22,10 @@ import {
 } from './shared.mjs';
 import { placeIcon, glyphSvg, badgeHtml, VILLAGE } from './place-icons.mjs';
 
-const LIVE = new URLSearchParams(location.search).has('live');
+// The tools' Preview tab (see the top): only on the dev server, where the editors' files are.
+const LIVE = new URLSearchParams(location.search).has('live') && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 const MI = 1609.34;
+const FAR_M = 3000;   // further than this from every road: not on this map (your location, ll= links)
 
 const $ = (id) => document.getElementById(id);
 const svg = $('map');
@@ -284,8 +286,23 @@ function mapRect() {
   return r;
 }
 new ResizeObserver(() => { svgRect = null; }).observe(svg);
-window.addEventListener('resize', () => { svgRect = null; });
 function size() { const r = mapRect(); return [r.width || 1, r.height || 1]; }
+// A new width (a phone turned round, a window resized) keeps the middle of the map in the middle, at the
+// same zoom. A new height alone (a phone's keyboard coming up) keeps the top where it is, so the map
+// doesn't slide about under the search. drawnSize is the size the view was last drawn at.
+let drawnSize = null;
+function resized() {
+  svgRect = null;
+  const [W, H] = size();
+  if (M && drawnSize && W !== drawnSize[0]) {
+    const [W0, H0] = drawnSize, k0 = view.w / W0, c = [view.x + W0 * k0 / 2, view.y + H0 * k0 / 2];
+    view.w = clamp(W * k0, minW(), maxW());
+    const k = view.w / W;
+    view.x = c[0] - W * k / 2; view.y = c[1] - H * k / 2;
+  }
+  drawnSize = [W, H];
+  drawn.k = null; draw();
+}
 const upp = () => view.w / size()[0];   // map meters per screen pixel
 function toMap(cx, cy) { const k = upp(); return [view.x + cx * k, view.y + cy * k]; }
 
@@ -296,23 +313,32 @@ function cardCover() {
   if (!document.body.classList.contains('has-card')) return 0;
   return Math.max(0, svg.getBoundingClientRect().bottom - $('card').getBoundingClientRect().top) + 8;
 }
-function fitTo(b, pad = 0.08, extraTop = 0) {
+// The view's width that fits box b between them, and where that leaves the box's middle.
+function fitWidth(b, pad = 0.08, extraTop = 0) {
   const [W, H] = size();
   const cardH = cardCover(), r = svg.getBoundingClientRect();
   const ui = Math.max(...['title', 'subBar', 'search'].map((id) => $(id).getBoundingClientRect().bottom));
   const top = Math.min(Math.max(0, ui - r.top) + 8 + extraTop, H * 0.3);
   const Hh = Math.max(H - cardH - top, H * 0.35);
-  const w = Math.max(b[2] - b[0], ((b[3] - b[1]) * W) / Hh, 600) * (1 + 2 * pad);
-  view.w = clamp(w, minW(), maxW());
+  return { w: Math.max(b[2] - b[0], ((b[3] - b[1]) * W) / Hh, 600) * (1 + 2 * pad), top, Hh };
+}
+function fitTo(b, pad = 0.08, extraTop = 0) {
+  const [W] = size(), { w, top, Hh } = fitWidth(b, pad, extraTop);
+  view.w = clamp(w, minW(), Math.max(w, maxW()));   // a fit always gets the room it asks for
   const k = view.w / W;
   view.x = (b[0] + b[2]) / 2 - view.w / 2;
   view.y = (b[1] + b[3]) / 2 - (top + Hh / 2) * k;
   draw();
 }
 const minW = () => 250;
-const maxW = () => (M ? Math.max(M.bounds[2] - M.bounds[0], M.bounds[3] - M.bounds[1]) * 3 : 1e6);
+// Zoomed out, no further than a little past the whole map (the Fit button's view, on this screen): any
+// further and it's a small patch in the middle with its badges on top of one another. A neighborhood's
+// map is fitted with room for the names past its edges (fitWithTips), which M.tipsRoom allows for. A view
+// already wider isn't pulled in.
+const ZOOM_OUT = 1.25;
+const maxW = () => (M ? fitWidth(M.bounds).w * (M.tipsRoom || 1) * ZOOM_OUT : 1e6);
 function zoomAt(f, cx, cy) {
-  const p = toMap(cx, cy), w = clamp(view.w * f, minW(), maxW()), s = w / view.w;
+  const p = toMap(cx, cy), w = clamp(view.w * f, minW(), Math.max(maxW(), Math.min(view.w, view.w * f))), s = w / view.w;
   view.x = p[0] - (p[0] - view.x) * s;
   view.y = p[1] - (p[1] - view.y) * s;
   view.w = w;
@@ -584,6 +610,7 @@ function draw() {
     pending = false;
     if (!M) return;
     const [W, H] = size();
+    drawnSize = [W, H];
     view.h = (view.w * H) / W;
     svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
     const k = view.w / W;
@@ -593,6 +620,9 @@ function draw() {
     // Zoomed out this far, local roads are left off anyway (all of them are dead ends), so the button
     // would do nothing.
     $('btnLocal').disabled = c;
+    // The whole map dragged off the screen: the Fit button glows, to show the way back.
+    const b = M.bounds;
+    $('btnFit').classList.toggle('lost', b[2] < view.x || b[0] > view.x + view.w || b[3] < view.y || b[1] > view.y + view.h);
     if ((k !== drawn.k || lines) && updateURoads(k)) lines = true;
     if ((k !== drawn.k || lines) && updateBunches(k)) lines = true;
     if (k !== drawn.k || lines) { updateStubPlain(); updateClusters(k); }
@@ -1571,7 +1601,7 @@ function applyHash(h) {
   for (const v of h.getAll('ll')) {
     const [lat, lon] = v.split(',').map(Number);
     const r = Number.isFinite(lat) && Number.isFinite(lon) ? locate(lat, lon) : null;
-    if (!r) { notes.missing = true; continue; }
+    if (!r || r.d > FAR_M) { notes.missing = true; continue; }
     // A spot inside a neighborhood opens the neighborhood.
     const p = r.beyond?.kind === 'area' ? { type: 'node', n: r.beyond } : { type: 'edge', e: r.e, t: r.t };
     if (p.type === 'edge') notes.moved = true;
@@ -1657,7 +1687,7 @@ function onFix(g) {
   const r = locate(lat, lon);
   me = { lat, lon, acc: accuracy || 30, loc: r };
   if (r) {
-    r.far = r.d > 3000;
+    r.far = r.d > FAR_M;
     // How many map units a real meter is around here (lines are stretched or squeezed).
     const e = r.e, i = Math.max(1, e.an.findIndex((a) => a.t >= r.t)), A = e.an[i - 1], B = e.an[i];
     r.scale = clamp(dist([A.x, A.y], [B.x, B.y]) / Math.max(1, (B.t - A.t) * e.len), 0.05, 5);
@@ -1699,7 +1729,7 @@ svg.addEventListener('pointermove', (ev) => {
     draw();
   } else if (gesture?.kind === 'pinch' && ptrs.size === 2) {
     const [p, q] = [...ptrs.values()];
-    const w = clamp(gesture.w0 * gesture.d0 / Math.max(dist(p, q), 1), minW(), maxW());
+    const w = clamp(gesture.w0 * gesture.d0 / Math.max(dist(p, q), 1), minW(), Math.max(maxW(), gesture.w0));
     const [W] = size(), k2 = w / W;
     const cx = (p[0] + q[0]) / 2, cy = (p[1] + q[1]) / 2;
     view.w = w;
@@ -2104,7 +2134,7 @@ window.addEventListener('keydown', (ev) => {
   if (!$('info').hidden) return showInfo(false);
   if (adding) { adding = false; showCard(); } else if (sel || !sub) $('cardClose').onclick(); else leaveSub();
 });
-window.addEventListener('resize', () => { drawn.k = null; draw(); });
+window.addEventListener('resize', resized);
 window.addEventListener('hashchange', () => {
   if (!M) return;
   // Back from a neighborhood's map: the main map as it was.
@@ -2142,6 +2172,7 @@ function fitWithTips() {
     }
     fitTo([x0, y0, x1, y1], 0.04);
   }
+  M.tipsRoom = Math.max(1, view.w / fitWidth(M.bounds).w);
 }
 async function openSub(slug, { push = true } = {}) {
   if (sub?.slug === slug) return true;

@@ -447,7 +447,9 @@ Settings → Builds → Connect, pick the GitHub repo, branch `main`, build comm
 **Check** (every push and pull request): lint and tests. The tests build the public map from the
 committed data, so it fails on any warning (such as a neighborhood map that's out of date), and check
 `data/slugs.json` is committed up to date. It doesn't block a deploy, since Cloudflare deploys from the
-push itself, but a strict build with warnings fails on Cloudflare's side and the old site stays up.
+push itself, but a strict build with warnings fails on Cloudflare's side and the old site stays up. An
+out-of-date `data/slugs.json` is one of those warnings: a deploy built from it would hand out link names
+nobody recorded, and a later build could give the same name to a different road.
 
 ## License
 

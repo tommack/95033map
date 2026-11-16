@@ -43,7 +43,14 @@ if (Object.keys(areas).length) await fs.mkdir(areaDir, { recursive: true });
 for (const [slug, m] of Object.entries(areas)) await fs.writeFile(path.join(areaDir, `${slug}.json`), JSON.stringify(m));
 // One link per line, so the file diffs well.
 const block = (o) => '{\n' + Object.entries(o).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n') + '\n }';
-await fs.writeFile(slugFile, `{\n "version": ${slugs.version},\n "edges": ${block(slugs.edges)},\n "nodes": ${block(slugs.nodes)}\n}\n`);
+const slugText = `{\n "version": ${slugs.version},\n "edges": ${block(slugs.edges)},\n "nodes": ${block(slugs.nodes)}\n}\n`;
+// New link names that aren't in the committed data/slugs.json are a warning: a deploy built from them
+// would hand out names nobody recorded, and a later build could give the same name to another road.
+// With --strict (Cloudflare's build) that stops the deploy, and the site already up stays.
+if (slugText !== await fs.readFile(slugFile, 'utf8').catch(() => '')) {
+  warnings.push('data/slugs.json changed: commit it along with the edits that changed it (npm run build, then commit).');
+}
+await fs.writeFile(slugFile, slugText);
 
 await buildRecentPage();
 

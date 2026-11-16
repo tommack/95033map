@@ -122,6 +122,12 @@ body.has-card #controls { transform: translateY(calc(-1 * var(--card-h, 0px))); 
 .zoom .ctl { box-shadow: none; border-radius: 0; }
 .zoom .ctl + .ctl { border-top: 1px solid var(--line); }
 @media (pointer: coarse) { .zoom { display: none; } }
+/* The whole map dragged off the screen (see draw in app.js): Fit glows, the way back. */
+#btnFit.lost { color: var(--accent); animation: lost 1.4s ease-in-out infinite; }
+@keyframes lost { 50% { box-shadow: var(--shadow), 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent); } }
+@media (prefers-reduced-motion: reduce) {
+  #btnFit.lost { animation: none; box-shadow: var(--shadow), 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent); }
+}
 
 #card { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   width: min(440px, calc(100% - 24px)); background: var(--card); border-radius: 16px; box-shadow: var(--shadow);
@@ -191,7 +197,8 @@ svg .sway { animation: sway 2.6s ease-in-out infinite alternate; }
 .directions { font-size: 13px; color: var(--muted); margin-top: 8px; }
 .directions a { color: var(--accent); text-decoration: none; }
 
-#toast { position: fixed; top: calc(16px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: rgba(17, 17, 17, .86);
+/* Below the title and search, so it doesn't cover them (on a wide screen, the search's row: see the end). */
+#toast { position: fixed; top: calc(108px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: rgba(17, 17, 17, .86);
   color: #fff; padding: 7px 14px; border-radius: 18px; font-size: 14px; pointer-events: none; z-index: 10; max-width: calc(100vw - 32px); width: max-content; text-align: center; }
 #attrib { position: fixed; left: 8px; bottom: calc(4px + env(safe-area-inset-bottom)); font-size: 11px; color: var(--muted);
   display: flex; align-items: center; gap: 2px; }
