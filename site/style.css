@@ -13,6 +13,8 @@
   /* Roads, by tier (1 highway … 6 local road): one blue, darker the bigger the road. */
   --t1: #0c2463; --t2: #2c64d0; --t3: #82a8e4; --t4: #8a95a6; --t5: #9ea6b3; --t6: #b1b7c0;
   --shadow: 0 2px 10px rgba(0, 0, 0, .12), 0 0 0 1px rgba(0, 0, 0, .04);
+  /* Side margins, clear of a phone's notch and rounded corners when it's on its side. */
+  --sl: max(16px, env(safe-area-inset-left)); --sr: max(16px, env(safe-area-inset-right));
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -40,7 +42,7 @@ svg#map.hot { cursor: pointer; }
 svg#map.dragging { cursor: grabbing; }
 svg text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 
-#title { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 16px; pointer-events: none;
+#title { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: var(--sl); pointer-events: none;
   background: color-mix(in srgb, var(--bg) 82%, transparent); padding: 6px 10px; border-radius: 10px; }
 #title h1 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 20px; line-height: 1.1; letter-spacing: -.01em; }
 /* The logo: a pin with the ridge on it and a red station on the summit (site/icon.svg is the favicon). */
@@ -52,15 +54,15 @@ svg text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, s
 /* The way to /recent, only while something is reported there. */
 /* Phones: beside the search, which gives it room (--recent-w is its width, set in checkRecent) and takes
    the whole row back while it's being typed in. Desktop: under the title. */
-#recentLink { position: fixed; top: calc(58px + env(safe-area-inset-top)); right: 16px; height: 39px; box-sizing: border-box; z-index: 4;
+#recentLink { position: fixed; top: calc(58px + env(safe-area-inset-top)); right: var(--sr); height: 39px; box-sizing: border-box; z-index: 4;
   display: inline-flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; border-radius: 999px; transition: opacity .15s;
   background: var(--card); box-shadow: var(--shadow); color: var(--text); text-decoration: none; white-space: nowrap;
   font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 #recentLink[hidden] { display: none; }
 @media (max-width: 899px) {
   #search { transition: width .2s; }
-  body.has-recent #search { width: min(360px, calc(100vw - 40px - var(--recent-w, 110px))); }
-  body.has-recent #search:focus-within, body.has-recent #search:has(input:not(:placeholder-shown)) { width: calc(100vw - 32px); }
+  body.has-recent #search { width: min(360px, calc(100vw - var(--sl) - var(--sr) - 8px - var(--recent-w, 110px))); }
+  body.has-recent #search:focus-within, body.has-recent #search:has(input:not(:placeholder-shown)) { width: calc(100vw - var(--sl) - var(--sr)); }
   #search:focus-within ~ #recentLink, #search:has(input:not(:placeholder-shown)) ~ #recentLink { opacity: 0; pointer-events: none; }
 }
 #recentLink .dot { width: 8px; height: 8px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 3px color-mix(in srgb, #e5484d 22%, transparent); }
@@ -68,7 +70,7 @@ svg text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, s
 #recentN::before { content: "·"; margin: 0 4px 0 -2px; }
 
 /* Real | Subway: the highlight slides to the one that's on while the map morphs. */
-#morphCtl { position: fixed; top: calc(14px + env(safe-area-inset-top)); right: 16px; display: grid; grid-template-columns: 1fr 1fr;
+#morphCtl { position: fixed; top: calc(14px + env(safe-area-inset-top)); right: var(--sr); display: grid; grid-template-columns: 1fr 1fr;
   background: var(--card); box-shadow: var(--shadow); border-radius: 12px; padding: 3px; }
 #morphCtl button { position: relative; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 9px;
   font: 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 8px 12px; transition: color .3s; }
@@ -84,7 +86,7 @@ svg text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, s
 @media (prefers-reduced-motion: reduce) { #morphCtl .thumb, #morphCtl button, #gLabels { transition: none; } }
 
 /* Road search: under the title, full width on a phone. */
-#search { position: fixed; top: calc(58px + env(safe-area-inset-top)); left: 16px; width: min(360px, calc(100vw - 32px));
+#search { position: fixed; top: calc(58px + env(safe-area-inset-top)); left: var(--sl); width: min(360px, calc(100vw - var(--sl) - var(--sr)));
   display: flex; align-items: center; gap: 8px; background: var(--card); box-shadow: var(--shadow); border-radius: 12px;
   padding: 0 12px; color: var(--muted); z-index: 5; }
 #search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: 16px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -102,10 +104,10 @@ svg text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, s
 #results .empty:hover { background: none; }
 /* On a wide screen, search sits at the top in the middle, between the title and the controls. */
 @media (min-width: 900px) {
-  #recentLink { top: calc(58px + env(safe-area-inset-top)); right: auto; left: 16px; height: 30px; }   /* the search is centered */
+  #recentLink { top: calc(58px + env(safe-area-inset-top)); right: auto; left: var(--sl); height: 30px; }   /* the search is centered */
   #search { top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(420px, calc(100vw - 560px)); }
 }
-#controls { position: fixed; right: 16px; bottom: calc(28px + env(safe-area-inset-bottom)); display: flex; flex-direction: column;
+#controls { position: fixed; right: var(--sr); bottom: calc(28px + env(safe-area-inset-bottom)); display: flex; flex-direction: column;
   gap: 10px; align-items: flex-end; transition: transform .2s; }
 body.has-card #controls { transform: translateY(calc(-1 * var(--card-h, 0px))); }
 .ctl { width: 44px; height: 44px; border-radius: 12px; border: 0; background: var(--card); color: var(--text);
@@ -200,13 +202,13 @@ svg .sway { animation: sway 2.6s ease-in-out infinite alternate; }
 /* Below the title and search, so it doesn't cover them (on a wide screen, the search's row: see the end). */
 #toast { position: fixed; top: calc(108px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: rgba(17, 17, 17, .86);
   color: #fff; padding: 7px 14px; border-radius: 18px; font-size: 14px; pointer-events: none; z-index: 10; max-width: calc(100vw - 32px); width: max-content; text-align: center; }
-#attrib { position: fixed; left: 8px; bottom: calc(4px + env(safe-area-inset-bottom)); font-size: 11px; color: var(--muted);
+#attrib { position: fixed; left: max(8px, env(safe-area-inset-left)); bottom: calc(4px + env(safe-area-inset-bottom)); font-size: 11px; color: var(--muted);
   display: flex; align-items: center; gap: 2px; }
 #attrib a { color: inherit; }
 #btnInfo { border: 0; background: none; color: inherit; padding: 4px; display: grid; place-items: center; cursor: pointer; border-radius: 50%; }
 #btnInfo:hover, #btnInfo[aria-expanded="true"] { color: var(--accent); }
 /* About this map: a panel above the (i). */
-#info { position: fixed; left: 8px; bottom: calc(32px + env(safe-area-inset-bottom)); z-index: 6; width: min(340px, calc(100vw - 16px));
+#info { position: fixed; left: max(8px, env(safe-area-inset-left)); bottom: calc(32px + env(safe-area-inset-bottom)); z-index: 6; width: min(340px, calc(100vw - 16px));
   max-height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box; background: var(--card); border-radius: 14px;
   box-shadow: var(--shadow); padding: 14px 16px; font-size: 13px; }
 #info[hidden] { display: none; }
@@ -224,8 +226,8 @@ body.has-card #attrib { display: none; }
 #backdrop { position: fixed; inset: 0; width: 100%; height: 100%; display: none; cursor: pointer; }
 #subBar, #subClose { display: none; }
 body.sub #title, body.sub #recentLink { display: none; }
-body.sub #subBar { display: flex; align-items: center; gap: 8px; position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 16px;
-  max-width: calc(100vw - 32px); background: color-mix(in srgb, var(--bg) 82%, transparent); padding: 4px 10px 4px 4px; border-radius: 10px; z-index: 4; }
+body.sub #subBar { display: flex; align-items: center; gap: 8px; position: fixed; top: calc(12px + env(safe-area-inset-top)); left: var(--sl);
+  max-width: calc(100vw - var(--sl) - var(--sr)); background: color-mix(in srgb, var(--bg) 82%, transparent); padding: 4px 10px 4px 4px; border-radius: 10px; z-index: 4; }
 #subBar h1 { margin: 0; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #subBar p { margin: 0; font-size: 12px; color: var(--muted); }
 #subBack { display: inline-flex; align-items: center; gap: 2px; border: 0; border-radius: 9px; background: var(--card); box-shadow: var(--shadow);
@@ -259,3 +261,30 @@ body.sub #subBar { display: flex; align-items: center; gap: 8px; position: fixed
 #loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--muted); padding: 24px; text-align: center; z-index: 20; }
 @media (min-width: 900px) { #toast { top: calc(70px + env(safe-area-inset-top)); } }   /* below the search */
 
+/* A phone on its side: wide, but little height. One row along the top (the title, the search, Real | Subway),
+   the card down the left side instead of across the bottom (the map is fitted beside it: see cardCover), and
+   the buttons down the right, in as many columns as it takes to fit between the top row and the bottom. */
+@media (orientation: landscape) and (max-height: 500px) {
+  #title { top: calc(10px + env(safe-area-inset-top)); }
+  #search { top: calc(10px + env(safe-area-inset-top)); left: calc(var(--sl) + 176px); right: calc(var(--sr) + 172px);
+    width: auto; max-width: 420px; transform: none; }
+  body.has-recent #search, body.has-recent #search:focus-within, body.has-recent #search:has(input:not(:placeholder-shown)) { width: auto; }
+  #results { max-height: calc(100dvh - 72px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  #morphCtl { top: calc(10px + env(safe-area-inset-top)); }
+  #recentLink { top: calc(56px + env(safe-area-inset-top)); right: auto; left: var(--sl); height: 30px; }
+  #search:focus-within ~ #recentLink, #search:has(input:not(:placeholder-shown)) ~ #recentLink { opacity: 1; pointer-events: auto; }
+  #toast { top: calc(60px + env(safe-area-inset-top)); }
+  #controls { top: calc(60px + env(safe-area-inset-top)); bottom: calc(12px + env(safe-area-inset-bottom));
+    flex-wrap: wrap-reverse; justify-content: flex-end; align-content: flex-start; }
+  body.has-card #controls { transform: none; }
+  #card { --top: calc(60px + env(safe-area-inset-top)); left: var(--sl); top: var(--top); bottom: auto; transform: none;
+    max-height: calc(100dvh - var(--top) - 12px - env(safe-area-inset-bottom));
+    width: min(340px, 42vw); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; }
+  body.has-recent #card { --top: calc(96px + env(safe-area-inset-top)); }
+  /* A neighborhood's map: the whole screen, as on a phone held upright. */
+  body.sub #backdrop, body.sub #subClose { display: none; }
+  body.sub svg#map { inset: 0; top: 0; left: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
+  body.sub #controls { right: var(--sr); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  body.sub #card { bottom: calc(12px + env(safe-area-inset-bottom)); }
+  body.sub #subBar { top: calc(10px + env(safe-area-inset-top)); flex-direction: row; align-items: center; max-width: 168px; }
+}

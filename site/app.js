@@ -342,7 +342,10 @@ function mapRect() {
   if (r.width) svgRect = r;
   return r;
 }
-new ResizeObserver(() => { svgRect = null; }).observe(svg);
+// Resizing is done when the map's box has changed (after layout), not on the window's resize event: a
+// phone turned round fires that before laying the page out again, and the old box read then would be
+// kept, and drawn to, until the map next moved, when it would jump.
+new ResizeObserver(() => resized()).observe(svg);
 function size() { const r = mapRect(); return [r.width || 1, r.height || 1]; }
 // A new width (a phone turned round, a window resized) keeps the middle of the map in the middle, at the
 // same zoom. A new height alone (a phone's keyboard coming up) keeps the top where it is, so the map
@@ -363,27 +366,31 @@ function resized() {
 const upp = () => view.w / size()[0];   // map meters per screen pixel
 function toMap(cx, cy) { const k = upp(); return [view.x + cx * k, view.y + cy * k]; }
 
-// Fit a box between the title and search at the top and the card at the bottom. extraTop: screen
-// pixels the box needs above it (an emoji's bubble).
-// How much of the bottom of the map the card covers, in screen pixels.
+// Fit a box between the title and search at the top and the card at the bottom (or, on a phone on its
+// side, the card down the left). extraTop: screen pixels the box needs above it (an emoji's bubble).
+// How much of the map the card covers, in screen pixels: at the bottom, or down the left side.
 function cardCover() {
-  if (!document.body.classList.contains('has-card')) return 0;
-  return Math.max(0, svg.getBoundingClientRect().bottom - $('card').getBoundingClientRect().top) + 8;
+  if (!document.body.classList.contains('has-card')) return { bottom: 0, left: 0 };
+  const r = svg.getBoundingClientRect(), c = $('card').getBoundingClientRect();
+  return c.height > r.height * 0.6
+    ? { bottom: 0, left: Math.max(0, c.right - r.left) + 8 }
+    : { bottom: Math.max(0, r.bottom - c.top) + 8, left: 0 };
 }
-// The view's width that fits box b between them, and where that leaves the box's middle.
+// The view's width that fits box b between them, and where that leaves the box's middle on screen.
 function fitWidth(b, pad = 0.08, extraTop = 0) {
   const [W, H] = size();
-  const cardH = cardCover(), r = svg.getBoundingClientRect();
+  const cover = cardCover(), r = svg.getBoundingClientRect();
   const ui = Math.max(...['title', 'subBar', 'search'].map((id) => $(id).getBoundingClientRect().bottom));
   const top = Math.min(Math.max(0, ui - r.top) + 8 + extraTop, H * 0.3);
-  const Hh = Math.max(H - cardH - top, H * 0.35);
-  return { w: Math.max(b[2] - b[0], ((b[3] - b[1]) * W) / Hh, 600) * (1 + 2 * pad), top, Hh };
+  const Hh = Math.max(H - cover.bottom - top, H * 0.35), Ww = Math.max(W - cover.left, W * 0.4);
+  const w = Math.max((b[2] - b[0]) * W / Ww, ((b[3] - b[1]) * W) / Hh, 600) * (1 + 2 * pad);
+  return { w, top, Hh, left: W - Ww, Ww };
 }
 function fitTo(b, pad = 0.08, extraTop = 0) {
-  const [W] = size(), { w, top, Hh } = fitWidth(b, pad, extraTop);
+  const [W] = size(), { w, top, Hh, left, Ww } = fitWidth(b, pad, extraTop);
   view.w = clamp(w, minW(), Math.max(w, maxW()));   // a fit always gets the room it asks for
   const k = view.w / W;
-  view.x = (b[0] + b[2]) / 2 - view.w / 2;
+  view.x = (b[0] + b[2]) / 2 - (left + Ww / 2) * k;
   view.y = (b[1] + b[3]) / 2 - (top + Hh / 2) * k;
   draw();
 }
@@ -401,15 +408,15 @@ function zoomAt(f, cx, cy) {
   view.w = w;
   draw();
 }
-// Pan so a map point is visible above the card.
+// Pan so a map point is visible beside the card (above it, or to its right).
 function reveal(p, zoomTo) {
   const [W, H] = size();
   if (zoomTo && view.w > zoomTo) view.w = zoomTo;
-  const k = upp(), cardH = cardCover();
+  const k = upp(), cover = cardCover();
   const sx = (p[0] - view.x) / k, sy = (p[1] - view.y) / k;
-  if (zoomTo || sx < 40 || sx > W - 40 || sy < 60 || sy > H - cardH - 40) {
-    view.x = p[0] - (W / 2) * k;
-    view.y = p[1] - ((H - cardH) / 2) * k;
+  if (zoomTo || sx < cover.left + 40 || sx > W - 40 || sy < 60 || sy > H - cover.bottom - 40) {
+    view.x = p[0] - ((W + cover.left) / 2) * k;
+    view.y = p[1] - ((H - cover.bottom) / 2) * k;
   }
   draw();
 }
@@ -2293,7 +2300,6 @@ window.addEventListener('keydown', (ev) => {
   if (!$('info').hidden) return showInfo(false);
   if (adding) { adding = false; showCard(); } else if (sel || !sub) $('cardClose').onclick(); else leaveSub();
 });
-window.addEventListener('resize', resized);
 window.addEventListener('hashchange', () => {
   if (!M) return;
   // Back from a neighborhood's map: the main map as it was.
