@@ -1,0 +1,17 @@
+// map-edit: the editors online, on drafts in the data repo (see src/index.js and the README).
+//   npm install && npm run deploy
+{
+  "name": "map-edit",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true },
+  "durable_objects": { "bindings": [{ "name": "MAP_REPO", "class_name": "MapRepo" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MapRepo"] }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "95033map" }],
+  "artifacts": [{ "binding": "ARTIFACTS", "namespace": "95033map" }],
+  // Secrets: EDIT_TOKEN (scripts and agents), ACCESS_TEAM_DOMAIN and ACCESS_AUD (the Access application).
+  "routes": [{ "pattern": "edit.95033map.com", "custom_domain": true }],
+  "workers_dev": true,
+  "observability": { "enabled": true }
+}

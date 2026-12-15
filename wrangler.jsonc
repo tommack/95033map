@@ -1,9 +1,14 @@
-// Cloudflare deploy of the public map: a static-assets-only Worker serving site/.
+// Cloudflare deploy of the public map: site/ as static assets, and a small Worker (worker/site.js) that
+// serves the map's data from what the online editors (edit/) last published.
 //   node scripts/build-site.mjs && npx wrangler deploy
 {
   "name": "subway-95033",
+  "main": "worker/site.js",
   "compatibility_date": "2026-10-01",
-  "assets": { "directory": "./site" },
+  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": ["/data/*"] },
+  // The online editors' publications. Without the bucket (a deploy of your own: drop this), the data
+  // built into site/data/ is served.
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "95033map" }],
   // The public map's domain (also served on the account's *.workers.dev address). For a deploy
   // of your own, change "name" and drop or replace this route.
   "routes": [

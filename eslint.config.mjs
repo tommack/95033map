@@ -2,7 +2,7 @@
 import globals from 'globals';
 
 export default [
-  { ignores: ['tools/node-picker/vendor/', 'site/data/', 'node_modules/'] },
+  { ignores: ['tools/node-picker/vendor/', 'site/data/', 'node_modules/', 'edit/dist/', 'edit/node_modules/', 'edit/.wrangler/'] },
   {
     files: ['**/*.js', '**/*.mjs'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'module', globals: { ...globals.browser, ...globals.node, L: 'readonly' } },

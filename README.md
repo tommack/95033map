@@ -287,6 +287,40 @@ saved when it comes back. Opening the tool in two tabs is safe: a stale tab gets
 
 Keep the port at 8765: the browser buffer is tied to that origin.
 
+## Editing online
+
+The tools also run online at **edit.95033map.com** (the `map-edit` Worker in `edit/`, behind
+Cloudflare Access), where the editing state lives in Cloudflare rather than in this repo:
+
+| Where | What |
+|---|---|
+| Data repo (Cloudflare Artifacts `95033map/95033map-data`) | The editing state as git: `graph.json`, `layout*.json`, `slugs.json`. `main` is what's published, each `draft/<name>` a draft, `pub-<n>` tags the publications |
+| `MapRepo` Durable Object | Each open draft's live state: the editors autosave to it as they do to the dev server, and it commits to the draft's branch once the editing pauses (30 s) |
+| R2 bucket `95033map` | What the editors derive (per draft, with the hash of the state it came from) and each publication of the public map (`published/<n>/`, `published/live.json`) |
+
+The tools are the same files, served under `/draft/<name>/tools/`. The **Draft** menu in the tab bar
+switches drafts, starts one (from what's published, or a copy of the current one), brings a draft up
+to date with what was published since it started, publishes, and puts an earlier publication back.
+
+- **Bringing a draft up to date** merges item by item (junctions, roads, places, groups by id; see
+  `edit/src/merge.mjs`). Where both sides changed the same thing, you pick a side for each.
+- **Publishing** builds the public map in the Worker (`site/build-map.mjs`, as `npm run build` does),
+  stores it in R2 as a new publication and makes it the live one: 95033map.com's `/data/` is served
+  from there (`worker/site.js`). No git push or deploy is involved. A draft has to be up to date and
+  have its derived files current to be published.
+- **Putting back** an earlier publication makes it a new publication and gives `main` its editing
+  state, keeping every link name handed out since.
+
+**Agents** (and you, from a terminal) edit the data repo with git: `node scripts/data.mjs clone`
+(signed in through wrangler, no stored token), commit to a `draft/<name>` branch, push. The draft
+appears in the Draft menu; opening it in the editors brings what they derive up to date. Publishing
+stays in the menu. The data repo's README has the rules.
+
+Deploy: `cd edit && npm install && npm run deploy` (Access application for edit.95033map.com; Worker
+secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `EDIT_TOKEN` for scripts). Access sends anything
+without its login to the login page before it reaches the Worker, so scripts call the API at
+`map-edit.tom-mack.workers.dev` with `Authorization: Bearer <EDIT_TOKEN>` (and `X-Editor: <name>`).
+
 ## Public map
 
 `site/` is the map people will use: a static page you can pan and zoom, with a card for

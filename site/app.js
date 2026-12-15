@@ -22,8 +22,10 @@ import {
 } from './shared.mjs';
 import { placeIcon, glyphSvg, badgeHtml, VILLAGE } from './place-icons.mjs';
 
-// The tools' Preview tab (see the top): only on the dev server, where the editors' files are.
-const LIVE = new URLSearchParams(location.search).has('live') && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+// The tools' Preview tab (see the top): only where the editors' files are, the dev server or a draft
+// in the online editors (/draft/<name>/site/?live).
+const LIVE = new URLSearchParams(location.search).has('live') &&
+  (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || /^\/draft\/[^/]+\/site\//.test(location.pathname));
 const MI = 1609.34;
 const FAR_M = 3000;   // further than this from every road: not on this map (your location, ll= links)
 

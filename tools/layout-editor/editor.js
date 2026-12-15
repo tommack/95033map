@@ -13,9 +13,12 @@ const AREA = new URLSearchParams(location.search).get('area');
 // up to date (see refreshAreas); it saves, tells the main editor, and is closed.
 const BACKGROUND = !!AREA && new URLSearchParams(location.search).has('background');
 let mainGroups = [], areaGroup = null, mainRoads = {}, mainSettings = {};   // from the main layout, with AREA
-const API = AREA ? `/api/layout-${AREA}` : '/api/layout';
-const DERIVED_URL = '/data/graph-derived.json';
-const BUFFER_KEY = 'subway.layout.v1' + (AREA ? `.${AREA}` : '');   // crash buffer of unsaved edits
+const API = AREA ? `../../api/layout-${AREA}` : '../../api/layout';
+const DERIVED_URL = '../../data/graph-derived.json';
+// Online, the tools are served under /draft/<name>/ (one draft per path); paths here are relative, and
+// what's kept in the browser is per draft.
+const SCOPE = location.pathname.match(/^\/draft\/[^/]+/)?.[0] ?? '';
+const BUFFER_KEY = 'subway.layout.v1' + (AREA ? `.${AREA}` : '') + SCOPE;   // crash buffer of unsaved edits
 const VIEW_KEY = 'subway.layout.view' + (AREA ? `.${AREA}` : '');
 const SAVE_DELAY = 600;
 const OCT = Math.PI / 4;
@@ -2356,6 +2359,14 @@ function applyStateKeepSel(st) {
   render(); renderSel();
 }
 
+// A group id no other draft is likely to pick too (drafts are merged by id): g + 6 random digits.
+// Older groups have small numbers (g35); a neighborhood's own map is saved under its group's id.
+function newGroupId() {
+  for (;;) {
+    const id = 'g' + (100000 + Math.floor(Math.random() * 900000));
+    if (!groups.some(g => g.id === id)) return id;
+  }
+}
 function collapse(kind, ids) {
   if (animating) return;
   let via = kind === 'branch' ? pendingVia : null;
@@ -2370,7 +2381,7 @@ function collapse(kind, ids) {
   const st = stateObj();
   const old = new Map([...pos].map(([k, v]) => [k, { ...v }]));
   const oldBends = new Map([...bends].map(([k, v]) => [k, v.map(b => ({ ...b }))]));
-  const id = 'g' + (Math.max(0, ...groups.map(g => Number(g.id.slice(1)) || 0)) + 1);
+  const id = newGroupId();
   st.groups.push({ id, kind, label: defaultLabel(kind, ids, via), nodes: ids, ...(via ? { via } : {}) });
   applyState(st);
   // Each new tip points the way its line used to leave the outside node, at stub length.
@@ -2399,7 +2410,7 @@ function makeArea(ids) {
   const at = ids.map(id => nodeAt(id));
   pushHistory();
   const st = stateObj();
-  const gid = 'g' + (Math.max(0, ...groups.map(g => Number(g.id.slice(1)) || 0)) + 1);
+  const gid = newGroupId();
   st.groups.push({ id: gid, kind: 'area', label: 'Neighborhood', nodes: ids });
   applyState(st);
   const nid = `x:${gid}`;
@@ -2439,7 +2450,7 @@ function joinClosed(ids, gap = false) {
   const at = ids.map(id => xy(pos.get(id)));
   pushHistory();
   const st = stateObj();
-  const gid = 'g' + (Math.max(0, ...groups.map(g => Number(g.id.slice(1)) || 0)) + 1);
+  const gid = newGroupId();
   st.groups.push(gap ? { id: gid, kind: 'closed', gap: true, label: '', nodes: ids } : { id: gid, kind: 'closed', label: 'Road closed', nodes: ids });
   applyState(st);
   const nid = `x:${gid}`;
@@ -2457,7 +2468,7 @@ function hideTail(id) {
   const e = G.edges[G.incident.get(id)[0]];
   pushHistory();
   const st = stateObj();
-  const gid = 'g' + (Math.max(0, ...groups.map(g => Number(g.id.slice(1)) || 0)) + 1);
+  const gid = newGroupId();
   st.groups.push({ id: gid, kind: 'tail', label: e.road || 'Unnamed road', nodes: [id] });
   applyState(st);
   selected.clear(); selEdge = null; selBend = null;
@@ -3252,7 +3263,7 @@ async function loadState() {
     if (buffer?.dirty && buffer.baseRev !== server.rev) {
       try { localStorage.setItem(BUFFER_KEY + '.orphaned', JSON.stringify(buffer)); } catch {}
     }
-    if (server.state) { applyState(server.state); return { pending: false, savedAt: server.savedAt, fresh: false }; }
+    if (server.state) { applyState(server.state); return { pending: false, savedAt: server.savedAt, fresh: false, stale: !!server.derivedStale }; }
     applyState(null);
     return { pending: false, fresh: true };
   }
@@ -3316,7 +3327,7 @@ $('btnDeadEndsHere').onclick = () => setDeadEnds(Math.round(upp() * 10) / 10);
 $('placeQ').oninput = renderPlaceResults;
 $('btnPlaceHand').onclick = () => setPlacingHand(!placingHand);
 $('placeList').onclick = (ev) => { const row = ev.target.closest('[data-pl]'); if (row) selectPlace(row.dataset.pl, true); };
-const osmLoaded = fetch('/data/places-osm.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : { places: [] })).then(d => { osmPlaces = d.places || []; renderPlaceResults(); }).catch(() => {});
+const osmLoaded = fetch('../../data/places-osm.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : { places: [] })).then(d => { osmPlaces = d.places || []; renderPlaceResults(); }).catch(() => {});
 $('tOff').onchange = (ev) => { settings.offAngle = ev.target.checked; render(); };
 $('tStubSnap').onchange = (ev) => { settings.stubSnap = ev.target.checked; };
 $('tStubMarks').onchange = (ev) => { settings.stubMarks = ev.target.checked; render(); };
@@ -3378,7 +3389,7 @@ function setSourceLine() {
 // ---------- tools shell / live updates ----------
 // tools/index.html shows the node picker, this editor and the public preview as tabs.
 const shell = window.parent !== window ? window.parent.subwayShell : null;
-const channel = 'BroadcastChannel' in window ? new BroadcastChannel('subway') : null;
+const channel = 'BroadcastChannel' in window ? new BroadcastChannel('subway' + SCOPE) : null;
 if (channel) channel.onmessage = (ev) => { if (ev.data?.type === 'graph-saved') reloadGraph(); };
 
 // The node picker saved a new graph: rebuild on it, keeping this layout.
@@ -3446,8 +3457,10 @@ async function refreshAreas() {
   try {
     for (const g of groups.filter(x => x.kind === 'area')) {
       let d = null;
-      try { const r = await fetch(`/data/layout-${g.id}-derived.json`, { cache: 'no-store' }); if (r.ok) d = await r.json(); } catch {}
-      if (!d || !derivedStale(d, g)) continue;   // no map of its own yet, or up to date
+      let edited = false;   // its state changed without the editor (an agent, a merge)
+      try { const r = await fetch(`../../data/layout-${g.id}-derived.json`, { cache: 'no-store' }); if (r.ok) d = await r.json(); } catch {}
+      if (d) try { const r = await fetch(`../../api/layout-${g.id}`, { cache: 'no-store' }); if (r.ok) edited = !!(await r.json()).derivedStale; } catch {}
+      if (!d || !(edited || derivedStale(d, g))) continue;   // no map of its own yet, or up to date
       setStatus('pending', `Updating the ${g.label} map…`);
       const ok = await refreshArea(g.id);
       if (!ok) flashHint(`Couldn't update the ${g.label} map; open it to update it`);
@@ -3484,7 +3497,7 @@ async function boot() {
   if (AREA) {
     // A neighborhood's map: which junctions it has, and its name, come from the main layout.
     try {
-      const main = (await (await fetch('/api/layout', { cache: 'no-store' })).json()).state || {};
+      const main = (await (await fetch('../../api/layout', { cache: 'no-store' })).json()).state || {};
       mainGroups = main.groups || []; mainRoads = main.roads || {}; mainSettings = main.settings || {};
       areaGroup = mainGroups.find(g => g.id === AREA && g.kind === 'area');
     } catch {}
@@ -3524,9 +3537,11 @@ async function boot() {
   }
   // The derived file is rewritten if it's out of date: from an older version of this editor, made
   // from an older graph, or (a neighborhood's map) for a different set of the neighborhood's junctions.
-  if (serverMode && !st.fresh && !st.pending) {
+  // Or if its state was changed without the editor (an agent's edit, a merge: derivedStale).
+  if (serverMode && !st.fresh && !st.pending && st.stale) markDirty();
+  else if (serverMode && !st.fresh && !st.pending) {
     try {
-      const d = await (await fetch(`/data/layout${AREA ? `-${AREA}` : ''}-derived.json`, { cache: 'no-store' })).json();
+      const d = await (await fetch(`../../data/layout${AREA ? `-${AREA}` : ''}-derived.json`, { cache: 'no-store' })).json();
       if (derivedStale(d, areaGroup)) markDirty();
     } catch { markDirty(); }
   }

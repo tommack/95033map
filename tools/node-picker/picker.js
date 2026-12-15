@@ -3,10 +3,13 @@ import { badgeHtml } from '../../site/place-icons.mjs';
 
 const STATE_VERSION = 3;
 const DERIVED_VERSION = 5;                      // 4: edges carry route refs; 5: open ends say if the road continues
-const BUFFER_KEY = 'subway.nodePicker.v3';      // crash buffer of unsaved edits
+// Online, the tools are served under /draft/<name>/ (one draft per path); paths here are relative, and
+// what's kept in the browser is per draft.
+const SCOPE = location.pathname.match(/^\/draft\/[^/]+/)?.[0] ?? '';
+const BUFFER_KEY = 'subway.nodePicker.v3' + SCOPE;   // crash buffer of unsaved edits
 const VIEW_KEY = 'subway.nodePicker.view';
 const LEGACY_KEY = 'subway.nodePicker.v2';      // browser-only storage before the save server
-const API = '/api/graph';
+const API = '../../api/graph';
 const SAVE_DELAY = 600;
 const MIN_CANDIDATE_ZOOM = 13;
 const DATA_URLS = ['roads.json', '../../data/roads.json'];
@@ -764,7 +767,7 @@ function commit(redraw = true) {
 // /api/graph after a short delay and written to data/graph.json. localStorage only
 // buffers edits that haven't reached the server yet (crash, server down).
 // Tells the layout editor (and preview) in other tabs or frames to pick up a new graph.
-const channel = 'BroadcastChannel' in window ? new BroadcastChannel('subway') : null;
+const channel = 'BroadcastChannel' in window ? new BroadcastChannel('subway' + SCOPE) : null;
 let serverMode = false, rev = 0, changeSeq = 0, savedSeq = 0, inflight = false, saveTimer = null, conflict = false;
 
 function stateObj() {
@@ -869,7 +872,9 @@ async function loadState() {
       try { localStorage.setItem(BUFFER_KEY + '.orphaned', JSON.stringify(buffer)); } catch {}
       console.warn('Unsaved browser edits were based on an older save; kept under', BUFFER_KEY + '.orphaned');
     }
-    if (server.state) { applyState(server.state); return { pending: false, savedAt: server.savedAt }; }
+    // derivedStale: the state changed without this tool (an agent's edit, a merge), so the derived file
+    // is out of date: saved again once loaded.
+    if (server.state) { applyState(server.state); return { pending: false, savedAt: server.savedAt, stale: !!server.derivedStale }; }
     // Nothing on disk yet: seed it from whatever this browser had.
     if (buffer?.state) { applyState(buffer.state); return { pending: true, msg: 'Moved browser data to disk' }; }
     if (legacy?.nodes) { applyState({ nodes: legacy.nodes, enabled: legacy.enabled, active: legacy.active }); return { pending: true, msg: 'Moved browser data to disk' }; }
@@ -1158,9 +1163,10 @@ async function fetchData() {
   else setStatus('saved', loaded.savedAt ? `Saved ${clock(loaded.savedAt)}` : 'Nothing saved yet');
   document.getElementById('loading').remove();
   // A derived file written by an older version of this tool is rewritten in the current format.
-  if (serverMode && nodes.size && !loaded.pending) {
+  if (serverMode && nodes.size && !loaded.pending && loaded.stale) markDirty();
+  else if (serverMode && nodes.size && !loaded.pending) {
     try {
-      const d = await (await fetch('/data/graph-derived.json', { cache: 'no-store' })).json();
+      const d = await (await fetch('../../data/graph-derived.json', { cache: 'no-store' })).json();
       if ((d.version || 0) < DERIVED_VERSION) markDirty();
     } catch {}
   }

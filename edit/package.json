@@ -1,0 +1,16 @@
+{
+  "name": "95033map-edit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "dev": "node scripts/assets.mjs && wrangler dev",
+    "deploy": "node scripts/assets.mjs && wrangler deploy"
+  },
+  "dependencies": {
+    "isomorphic-git": "^1.45.10"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

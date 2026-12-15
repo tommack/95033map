@@ -11,7 +11,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildAll } from '../site/build-map.mjs';
+import { buildAll, slugsText } from '../site/build-map.mjs';
 import { buildRecentPage } from './build-recent-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,9 +41,7 @@ const areaDir = path.join(ROOT, 'site', 'data', 'areas');
 await fs.rm(areaDir, { recursive: true, force: true });
 if (Object.keys(areas).length) await fs.mkdir(areaDir, { recursive: true });
 for (const [slug, m] of Object.entries(areas)) await fs.writeFile(path.join(areaDir, `${slug}.json`), JSON.stringify(m));
-// One link per line, so the file diffs well.
-const block = (o) => '{\n' + Object.entries(o).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n') + '\n }';
-const slugText = `{\n "version": ${slugs.version},\n "edges": ${block(slugs.edges)},\n "nodes": ${block(slugs.nodes)}\n}\n`;
+const slugText = slugsText(slugs);
 // New link names that aren't in the committed data/slugs.json are a warning: a deploy built from them
 // would hand out names nobody recorded, and a later build could give the same name to another road.
 // With --strict (Cloudflare's build) that stops the deploy, and the site already up stays.

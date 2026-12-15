@@ -38,6 +38,12 @@ export function edgeKeys(graph) {
   });
 }
 
+// data/slugs.json as written: one link per line, so the file diffs well.
+export function slugsText(slugs) {
+  const block = (o) => '{\n' + Object.entries(o).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n') + '\n }';
+  return `{\n "version": ${slugs.version},\n "edges": ${block(slugs.edges)},\n "nodes": ${block(slugs.nodes)}\n}\n`;
+}
+
 export function shortName(name) {
   return String(name || '').replace(/\b(Road|Rd)\b/g, 'Rd').replace(/\bAvenue\b/g, 'Ave').replace(/\bStreet\b/g, 'St').replace(/\bDrive\b/g, 'Dr');
 }
