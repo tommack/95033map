@@ -37,8 +37,11 @@ if (cmd === 'credential') {
 } else if (cmd === 'clone') {
   const dir = path.resolve(arg || path.join(ROOT, '..', 'data'));
   const helper = `!node ${JSON.stringify(fileURLToPath(import.meta.url))} credential`;
-  execFileSync('git', ['-c', `credential.helper=${helper}`, 'clone', remote(), dir], { stdio: 'inherit' });
-  execFileSync('git', ['-C', dir, 'config', 'credential.helper', helper]);
+  // The empty helper first clears any global ones (e.g. osxkeychain), which would save a short-lived
+  // token and keep offering it after it expires.
+  execFileSync('git', ['-c', 'credential.helper=', '-c', `credential.helper=${helper}`, 'clone', remote(), dir], { stdio: 'inherit' });
+  execFileSync('git', ['-C', dir, 'config', 'credential.helper', '']);
+  execFileSync('git', ['-C', dir, 'config', '--add', 'credential.helper', helper]);
   console.log(`${dir}: drafts are branches draft/<name>; see README.md there.`);
 } else if (cmd === 'format') {
   const dir = path.resolve(arg || path.join(ROOT, '..', 'data'));
